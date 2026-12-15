@@ -214,6 +214,46 @@ export function ErrorCard({ err, onRetry, onProxy, onCopy }) {
   )
 }
 
+// yt-dlp is missing (spec: antivirus removed it). Repairing / blocked / no network.
+export function EngineCard({ fix, onRetry, onSecurity, onCopyPath }) {
+  const repairing = fix.state === 'repairing'
+  const network = fix.state === 'network'
+  const title = repairing ? 'Getting yt-dlp back…' : network ? 'Couldn’t download yt-dlp.' : 'Your antivirus removed yt-dlp.'
+  const body = repairing
+    ? 'yt-dlp is the engine that downloads your videos. It went missing from this PC, so the app is downloading it again.'
+    : network
+      ? 'yt-dlp is the engine that downloads your videos, and it’s missing from this PC. Check your connection, then try again.'
+      : 'yt-dlp is the engine that downloads your videos. It’s safe, but some antiviruses remove it by mistake. Restore it from your antivirus quarantine, or allow this folder, then click Try again.'
+  return (
+    <div className="errwrap">
+      <div className="errcard" role="alert">
+        <div className={`errk${repairing ? ' busy' : ''}`}>
+          <span className={`edot${repairing ? ' busy' : ''}`} />
+          DOWNLOAD ENGINE MISSING
+        </div>
+        <div className="errtitle">{title}</div>
+        <div className="errbody">{body}</div>
+        {!repairing && !network ? <div className="errraw">{fix.folder}</div> : null}
+        <div className="errbtns">
+          <button type="button" className="btn btn-acc btn-lg" onClick={onRetry} disabled={repairing}>
+            {repairing ? 'Downloading…' : 'Try again'}
+          </button>
+          {!repairing && !network ? (
+            <>
+              <button type="button" className="btn btn-ghost btn-lg" style={{ padding: '0 14px' }} onClick={onSecurity}>
+                Open Windows Security
+              </button>
+              <button type="button" className="btn btn-text btn-lg" style={{ padding: '0 10px' }} onClick={onCopyPath}>
+                Copy folder path
+              </button>
+            </>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 // Header actions shared by the single-video and list layouts.
 export function HeadActions({ a }) {
   return (

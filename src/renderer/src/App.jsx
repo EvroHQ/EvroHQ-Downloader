@@ -26,6 +26,7 @@ import {
   EmptyState,
   Reading,
   ErrorCard,
+  EngineCard,
   SingleView,
   ListView,
   Sentence,
@@ -70,6 +71,9 @@ function videoSource(info, chapters, link) {
 // YouTube's bot check hit the preview read. As in 2.5.1, the video can still be
 // downloaded: the download asks YouTube again on its own (with retries), and
 // that second request often gets through. Title, length and sizes are unknown.
+// yt-dlp.exe gone from disk or blocked from starting (antivirus).
+const isYtdlpMissing = (msg) => /yt-dlp(\.exe)? (is missing|couldn.?t start)|Binary not found: .*yt-dlp/i.test(String(msg || ''))
+
 const isBotError = (msg) => /as a bot|not a bot/i.test(String(msg || ''))
 
 function blindVideoSource(link) {
@@ -362,6 +366,10 @@ export default function App() {
   const [appUpdate, setAppUpdate] = useState(null)
   const [ytdlpUpdate, setYtdlpUpdate] = useState(null) // { status: 'updating' | 'failed', latest, pct }
   const ytdlpBusyRef = useRef(false)
+  // yt-dlp missing: null | { state: 'repairing' | 'blocked' | 'network', folder, installFolder }
+  const [ytdlpFix, setYtdlpFix] = useState(null)
+  const ytdlpFixBusy = useRef(false)
+  const checkYtdlpRef = useRef(null)
   const [bannerHidden, setBannerHidden] = useState(null) // key of a dismissed banner
   const [engine, setEngine] = useState({ ytdlp: null, ffmpeg: null, msg: '', busy: false })
   const lastCfgRef = useRef({ format: 'video', res: 1080, codec: 'h264', afmt: 'wav', scfmt: 'original', meta: true, folder: '' })
@@ -441,14 +449,48 @@ export default function App() {
     }
   }, [toastMsg])
 
+  // yt-dlp missing? Download it again once (auto) and check it survives. After an
+  // antivirus removed the new copy, only the "Try again" button retries.
+  const checkYtdlp = useCallback(
+    async (auto) => {
+      if (ytdlpFixBusy.current || !window.api?.ytdlpHealth) return
+      ytdlpFixBusy.current = true
+      try {
+        const r = await window.api.ytdlpHealth({ repair: false })
+        if (!r || r.ok) {
+          setYtdlpFix(null)
+          return
+        }
+        if (auto && r.reason === 'blocked') {
+          setYtdlpFix({ ...r, state: 'blocked' })
+          return
+        }
+        setYtdlpFix({ ...r, state: 'repairing' })
+        const f = await window.api.ytdlpHealth({ repair: true })
+        if (f?.ok) {
+          setYtdlpFix(null)
+          toastMsg('success', 'yt-dlp is back. You can download again.')
+          window.api?.getEngineVersions?.().then((v) => v && setEngine((e) => ({ ...e, ...v })))
+        } else {
+          setYtdlpFix({ ...r, ...f, state: f?.reason === 'network' ? 'network' : 'blocked' })
+        }
+      } finally {
+        ytdlpFixBusy.current = false
+      }
+    },
+    [toastMsg]
+  )
+  checkYtdlpRef.current = checkYtdlp
+
   // At startup, then every 6 hours while nothing is downloading.
   useEffect(() => {
+    checkYtdlp(true)
     autoUpdateYtdlp()
     const t = setInterval(() => {
       if (!activeRef.current) autoUpdateYtdlp()
     }, 6 * 60 * 60 * 1000)
     return () => clearInterval(t)
-  }, [autoUpdateYtdlp])
+  }, [autoUpdateYtdlp, checkYtdlp])
 
   /* --- startup ---------------------------------------------------------------- */
   useEffect(() => {
@@ -584,6 +626,7 @@ export default function App() {
       else if (p.alreadyDownloaded) toastMsg('info', p.message || 'File already downloaded')
       else if (p.success && skippedRef.current) toastMsg('warning', 'Done, but some items couldn’t be downloaded and were skipped.')
       else if (p.success) toastMsg('success', 'Download complete')
+      else if (isYtdlpMissing(p.message)) checkYtdlpRef.current?.(true)
       else toastMsg(p.botCheck ? 'warning' : 'error', p.message || 'Download failed')
     })
     return () => off && off()
@@ -613,6 +656,7 @@ export default function App() {
       setEd((e) => ({ ...e, view: 'fetching', url, err: null }))
       const fail = (msg, noun) => {
         if (readReq.current !== req) return
+        if (isYtdlpMissing(msg)) checkYtdlpRef.current?.(true)
         setEd({ view: 'error', url, src: null, alt: null, sel: [], cfg: null, fromWatch: false, err: errorCard(msg, noun, url) })
       }
       try {
@@ -1597,9 +1641,24 @@ export default function App() {
       />
 
       <div className="main">
-        {mode === 'empty' ? <EmptyState /> : null}
-        {mode === 'fetching' ? <Reading /> : null}
-        {mode === 'error' && ed.err ? (
+        {ytdlpFix ? (
+          <EngineCard
+            fix={ytdlpFix}
+            onRetry={() => checkYtdlp(false)}
+            onSecurity={() => window.api?.openWindowsSecurity?.()}
+            onCopyPath={async () => {
+              try {
+                await navigator.clipboard.writeText(ytdlpFix.folder)
+                toastMsg('info', 'Folder path copied')
+              } catch {
+                toastMsg('error', 'Couldn’t copy the path.')
+              }
+            }}
+          />
+        ) : null}
+        {!ytdlpFix && mode === 'empty' ? <EmptyState /> : null}
+        {!ytdlpFix && mode === 'fetching' ? <Reading /> : null}
+        {!ytdlpFix && mode === 'error' && ed.err ? (
           <ErrorCard
             err={ed.err}
             onRetry={() => readLink(ed.url)}
@@ -1614,8 +1673,8 @@ export default function App() {
             }}
           />
         ) : null}
-        {singleView ? <SingleView v={singleView} /> : null}
-        {listView ? <ListView v={listView} /> : null}
+        {!ytdlpFix && singleView ? <SingleView v={singleView} /> : null}
+        {!ytdlpFix && listView ? <ListView v={listView} /> : null}
       </div>
 
       {pop || qOpen ? (

@@ -1,6 +1,6 @@
 import { app, shell, BrowserWindow, ipcMain, dialog, net, Menu, MenuItem, screen, session, safeStorage } from 'electron'
 import { Socket } from 'net'
-import { join, basename, extname } from 'path'
+import { join, basename, extname, dirname } from 'path'
 import { existsSync, readdirSync, unlinkSync, rmSync, mkdirSync, renameSync, createWriteStream, copyFileSync, cpSync, writeFileSync } from 'fs'
 import { spawn } from 'child_process'
 import { randomUUID } from 'crypto'
@@ -2836,7 +2836,7 @@ async function getVideoInfoIpc(url) {
   try {
     if (!isYouTubeUrl(url)) return null
     const ytdlp = getBinPath('yt-dlp.exe')
-    if (!existsSync(ytdlp)) return null
+    if (!existsSync(ytdlp)) return { error: YTDLP_MISSING }
     const info = await fetchVideoInfo(ytdlp, url)
     return info || { error: proxyFailureMessage(lastYtdlpError) || ytdlpErrorMessage(lastYtdlpError) || 'Could not load video details.' }
   } catch (e) {
@@ -2849,7 +2849,7 @@ async function getPlaylistInfoIpc(url) {
   try {
     if (!isPlaylistUrl(url)) return null
     const ytdlp = getBinPath('yt-dlp.exe')
-    if (!existsSync(ytdlp)) return null
+    if (!existsSync(ytdlp)) return { error: YTDLP_MISSING }
     const info = await fetchPlaylistInfo(ytdlp, url)
     return info || { error: proxyFailureMessage(lastYtdlpError) || ytdlpErrorMessage(lastYtdlpError) || 'Could not load playlist details.' }
   } catch (e) {
@@ -2862,7 +2862,7 @@ async function fetchMetadataIpc(params) {
     const url = params?.url
     const platform = params?.platform === 'soundcloud' ? 'soundcloud' : 'youtube'
     const ytdlp = getBinPath('yt-dlp.exe')
-    if (!existsSync(ytdlp)) return { error: 'yt-dlp is missing.' }
+    if (!existsSync(ytdlp)) return { error: YTDLP_MISSING }
 
     if (platform === 'soundcloud') {
       if (!isSoundCloudUrl(url)) return { error: 'Please paste a valid SoundCloud link.' }
@@ -2913,6 +2913,73 @@ ipcMain.handle('check-ytdlp-update', async () => {
 
 // Download the latest yt-dlp.exe into the writable user bin dir (preferred by
 // getBinPath). Works without admin rights and survives app reinstalls.
+// ---------------------------------------------------------------------------
+// yt-dlp went missing (almost always an antivirus quarantining it). Download it
+// again ONCE and check that the new copy survives. If the antivirus removes it
+// again, stop: no automatic retries until the user allows it and clicks
+// "Try again" (store flag ytdlpBlocked), so we never loop on 23 MB downloads.
+// ---------------------------------------------------------------------------
+const YTDLP_MISSING = 'yt-dlp.exe is missing. An antivirus may have removed it.'
+// Dev only: EVROHQ_SIM_YTDLP_GONE=1 acts as if the antivirus keeps removing it.
+const SIM_YTDLP_GONE = !app.isPackaged && process.env.EVROHQ_SIM_YTDLP_GONE === '1'
+let ytdlpRepair = null
+
+async function ytdlpVersion() {
+  if (SIM_YTDLP_GONE) return null
+  const bin = getBinPath('yt-dlp.exe')
+  if (!existsSync(bin)) return null
+  return getProcessOutputOnce(bin, ['--version'])
+}
+
+function ytdlpFolders() {
+  return { folder: getUserBinDir(), installFolder: dirname(getBundledBinPath('yt-dlp.exe')) }
+}
+
+async function repairYtdlp() {
+  const dest = join(getUserBinDir(), 'yt-dlp.exe')
+  try {
+    mkdirSync(getUserBinDir(), { recursive: true })
+    sendLog('yt-dlp is missing, downloading it again...')
+    if (SIM_YTDLP_GONE) await sleep(2500)
+    else await downloadFile(YTDLP_DOWNLOAD_URL, dest, 'yt-dlp')
+  } catch (e) {
+    sendLog(`ERROR downloading yt-dlp: ${e.message}`)
+    return { ok: false, reason: 'network', error: e.message, ...ytdlpFolders() }
+  }
+  // Give the antivirus time to scan (and maybe remove) the new file.
+  await sleep(4000)
+  const version = await ytdlpVersion()
+  if (version) {
+    store.set('ytdlpBlocked', false)
+    sendLog(`yt-dlp is back (${version}).`)
+    return { ok: true, version }
+  }
+  store.set('ytdlpBlocked', true)
+  sendLog('yt-dlp was removed again right after downloading it: an antivirus is blocking it.')
+  return { ok: false, reason: 'blocked', ...ytdlpFolders() }
+}
+
+// { repair: false } only checks; { repair: true } downloads it again if needed.
+ipcMain.handle('ytdlp-health', async (_event, opts) => {
+  const version = await ytdlpVersion()
+  if (version) {
+    if (store.get('ytdlpBlocked')) store.set('ytdlpBlocked', false)
+    return { ok: true, version }
+  }
+  if (!opts?.repair) return { ok: false, reason: store.get('ytdlpBlocked') ? 'blocked' : 'missing', ...ytdlpFolders() }
+  if (!ytdlpRepair) ytdlpRepair = repairYtdlp().finally(() => (ytdlpRepair = null))
+  return ytdlpRepair
+})
+
+ipcMain.handle('open-windows-security', async () => {
+  try {
+    await shell.openExternal('windowsdefender://threat')
+    return true
+  } catch (e) {
+    return false
+  }
+})
+
 ipcMain.handle('update-ytdlp', async () => {
   try {
     const dir = getUserBinDir()

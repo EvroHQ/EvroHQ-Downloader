@@ -49,6 +49,9 @@ export const WHATS_NEW = [
   ] },
   { id: '2.6.1', version: '2.6.1', items: [
     { kicker: 'FIX', title: 'Download even when YouTube blocks the preview', body: 'If YouTube’s bot check stops the preview, the video still opens and can be downloaded, as before 2.6.' }
+  ] },
+  { id: '2.6.2', version: '2.6.2', items: [
+    { kicker: 'ANTIVIRUS', title: 'yt-dlp comes back on its own', body: 'If an antivirus removes yt-dlp, the app downloads it again. If it gets removed again, the app shows which folder to allow instead of failing.' }
   ] }
 ]
 
